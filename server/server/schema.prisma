@@ -1,0 +1,312 @@
+// ============================================================
+// SponsorBridge — Prisma Schema (MongoDB)
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// USER  (single auth table — role determines routing)
+// ─────────────────────────────────────────────
+
+model User {
+  id              String    @id @default(auto()) @map("_id") @db.ObjectId
+  email           String    @unique
+  passwordHash    String
+  role            String    // "SOCIETY" | "SPONSOR"
+  isOnboarded     Boolean   @default(false)
+  termsAcceptedAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  society       Society?
+  sponsor       Sponsor?
+  notifications Notification[]
+
+  @@index([email])
+  @@index([role])
+}
+
+// ─────────────────────────────────────────────
+// SOCIETY PROFILE
+// ─────────────────────────────────────────────
+
+model Society {
+  id     String @id @default(auto()) @map("_id") @db.ObjectId
+  userId String @unique @db.ObjectId
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Registration
+  name       String
+  university String
+  category   String // SocietyCategory enum value
+
+  // Onboarding Step 1: About
+  memberCount  Int?
+  foundedYear  Int?
+  description  String?
+  niches       String[] // SocietyCategory[]
+
+  // Onboarding Step 2: Event History
+  pastEventsLastYear  Int?
+  avgEventAttendance  Int?
+
+  // Onboarding Step 3: Social Presence
+  website         String?
+  instagramHandle String?
+  twitterHandle   String?
+  linkedinUrl     String?
+
+  // Verification & location
+  isVerified Boolean @default(false)
+  city       String?
+  country    String?
+
+  // Reputation scores (cached, updated by background logic)
+  reputationScore    Int @default(0)
+  eventDeliveryScore Int @default(0)
+  impactReportScore  Int @default(0)
+  responseRateScore  Int @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  proposals        Proposal[]
+  outreachContacts OutreachContact[]
+  savedBySponsor   SavedSociety[]
+
+  @@index([university])
+  @@index([category])
+  @@index([reputationScore])
+}
+
+// ─────────────────────────────────────────────
+// SPONSOR PROFILE
+// ─────────────────────────────────────────────
+
+model Sponsor {
+  id     String @id @default(auto()) @map("_id") @db.ObjectId
+  userId String @unique @db.ObjectId
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Registration
+  companyName String
+  industry    String
+  companySize String  // CompanySize enum value
+  contactRole String  // SponsorRole enum value
+  workEmail   String  @unique
+
+  // Onboarding Step 1: Budget
+  annualBudget      Int @default(0)
+  minPerSponsorship Int @default(0)
+  maxPerSponsorship Int @default(0)
+
+  // Onboarding Step 2: Targeting
+  targetAudiences  String[] // TargetAudience[]
+  preferredSectors String[] // SocietyCategory[]
+
+  // Onboarding Step 3: Goals
+  sponsorshipGoals String?
+  restrictions     String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  proposals      Proposal[]
+  savedSocieties SavedSociety[]
+  roiMetrics     RoiMetric[]
+
+  @@index([industry])
+  @@index([annualBudget])
+}
+
+// ─────────────────────────────────────────────
+// PROPOSAL
+// ─────────────────────────────────────────────
+
+model Proposal {
+  id        String @id @default(auto()) @map("_id") @db.ObjectId
+  societyId String @db.ObjectId
+  society   Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
+  sponsorId String @db.ObjectId
+  sponsor   Sponsor @relation(fields: [sponsorId], references: [id], onDelete: Cascade)
+
+  // Content
+  eventName        String
+  eventDescription String?
+  eventType        String  // EventType enum value
+  eventDate        DateTime?
+  tier             String  // SponsorshipTier: BRONZE | SILVER | GOLD | PLATINUM
+  amountRequested  Int     // in cents
+
+  // AI
+  aiScore        Int?    // 0–100
+  aiScoreReason  String? // explanation from Claude
+
+  // Lifecycle
+  status      String   @default("PENDING_REVIEW") // ProposalStatus
+  submittedAt DateTime @default(now())
+  reviewedAt  DateTime?
+  updatedAt   DateTime @updatedAt
+
+  @@index([societyId])
+  @@index([sponsorId])
+  @@index([status])
+  @@index([aiScore])
+}
+
+// ─────────────────────────────────────────────
+// OUTREACH CONTACT
+// ─────────────────────────────────────────────
+
+model OutreachContact {
+  id        String  @id @default(auto()) @map("_id") @db.ObjectId
+  societyId String  @db.ObjectId
+  society   Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
+
+  sponsorName  String
+  sponsorEmail String
+  sponsorId    String? @db.ObjectId // optional — may not be on platform
+
+  stage          String   @default("INITIAL_CONTACT") // OutreachStage
+  nextFollowUpAt DateTime?
+  emailsSent     Int      @default(0)
+  responsesCount Int      @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  emails          OutreachEmail[]
+  scheduledEmails ScheduledEmail[]
+  automations     EmailAutomation[]
+
+  @@index([societyId])
+  @@index([stage])
+  @@index([sponsorEmail])
+}
+
+// ─────────────────────────────────────────────
+// OUTREACH EMAIL LOG
+// ─────────────────────────────────────────────
+
+model OutreachEmail {
+  id                String          @id @default(auto()) @map("_id") @db.ObjectId
+  outreachContactId String          @db.ObjectId
+  outreachContact   OutreachContact @relation(fields: [outreachContactId], references: [id], onDelete: Cascade)
+
+  subject String
+  body    String
+  isReply Boolean  @default(false) // true = response logged from sponsor
+  sentAt  DateTime @default(now())
+
+  @@index([outreachContactId])
+}
+
+// ─────────────────────────────────────────────
+// SCHEDULED EMAIL
+// ─────────────────────────────────────────────
+
+model ScheduledEmail {
+  id                String          @id @default(auto()) @map("_id") @db.ObjectId
+  outreachContactId String          @db.ObjectId
+  outreachContact   OutreachContact @relation(fields: [outreachContactId], references: [id], onDelete: Cascade)
+
+  subject      String
+  body         String
+  scheduledFor DateTime
+  isSent       Boolean   @default(false)
+  sentAt       DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([outreachContactId])
+  @@index([scheduledFor])
+}
+
+// ─────────────────────────────────────────────
+// EMAIL AUTOMATION
+// ─────────────────────────────────────────────
+
+model EmailAutomation {
+  id                String          @id @default(auto()) @map("_id") @db.ObjectId
+  outreachContactId String          @db.ObjectId
+  outreachContact   OutreachContact @relation(fields: [outreachContactId], references: [id], onDelete: Cascade)
+
+  type             String  // EmailAutomationType
+  isActive         Boolean @default(true)
+  triggerAfterDays Int
+  subject          String
+  body             String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([outreachContactId])
+}
+
+// ─────────────────────────────────────────────
+// SAVED SOCIETY
+// ─────────────────────────────────────────────
+
+model SavedSociety {
+  id        String  @id @default(auto()) @map("_id") @db.ObjectId
+  sponsorId String  @db.ObjectId
+  sponsor   Sponsor @relation(fields: [sponsorId], references: [id], onDelete: Cascade)
+  societyId String  @db.ObjectId
+  society   Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
+  savedAt   DateTime @default(now())
+
+  @@unique([sponsorId, societyId])
+  @@index([sponsorId])
+}
+
+// ─────────────────────────────────────────────
+// ROI METRIC
+// ─────────────────────────────────────────────
+
+model RoiMetric {
+  id        String  @id @default(auto()) @map("_id") @db.ObjectId
+  sponsorId String  @db.ObjectId
+  sponsor   Sponsor @relation(fields: [sponsorId], references: [id], onDelete: Cascade)
+
+  proposalId  String?   @unique @db.ObjectId
+  eventType   String    // EventType
+  amountSpent Int
+  totalReach  Int       @default(0)
+  engagements Int       @default(0)
+  applications Int      @default(0)
+  roiPercent  Float     @default(0)
+
+  recordedAt  DateTime  @default(now())
+  periodMonth Int
+  periodYear  Int
+
+  @@index([sponsorId])
+  @@index([periodYear, periodMonth])
+  @@index([eventType])
+}
+
+// ─────────────────────────────────────────────
+// NOTIFICATION
+// ─────────────────────────────────────────────
+
+model Notification {
+  id     String @id @default(auto()) @map("_id") @db.ObjectId
+  userId String @db.ObjectId
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  title   String
+  body    String
+  isRead  Boolean @default(false)
+  link    String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, isRead])
+}
